@@ -81,7 +81,7 @@ if [[ -z $JOBS ]]; then
     (( JOBS >= 1 )) || JOBS=1
 fi
 syslibs=()
-[[ $(uname -s) == Darwin ]] || syslibs=(-lm -lpthread)
+[[ $(uname -s) == Darwin ]] || syslibs=(-lm -lpthread -latomic)
 
 mkdir -p "$LOGS"
 start=$(date +%s)
@@ -93,7 +93,7 @@ if [[ ! -x $HOST/bbrecomp || ! -x $HOST/scan || $(cat "$HOST/stamp" 2>/dev/null)
     say "1/6 Building the recompiler"
     T=$KIT/tools
     Z=$T/zydis
-    inc=(-I"$Z/include" -I"$Z/dependencies/zycore/include" -I"$Z/src" -I"$T/bbcpu" -DZYDIS_STATIC_BUILD -DZYCORE_STATIC_BUILD)
+    inc=(-I"$Z/include" -I"$Z/dependencies/zycore/include" -I"$Z/src" -I"$T/bbcpu" -I"$T/bbcpu/cpu" -DZYDIS_STATIC_BUILD -DZYCORE_STATIC_BUILD)
     mkdir -p "$HOST/zydis" "$HOST/bbcpu"
     build_host() {
         local f o
