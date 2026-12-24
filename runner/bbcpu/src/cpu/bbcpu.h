@@ -11,7 +11,7 @@ extern "C" {
 #endif
 
 /* bbcpu is built on macOS (src/cpu, build.sh); elsewhere guest code runs natively. */
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 #define BB_HAVE_BBCPU 1
 #endif
 #ifdef BB_HAVE_BBCPU
