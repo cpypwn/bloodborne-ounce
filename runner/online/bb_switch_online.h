@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "../launcher/bb_launcher_online.h" // BbOnlineLink
+#include "../launcher/bb_launcher_update.h" // BbUpdateLink
 
 // Once, before the patches are chosen: config.ini online, online_name and online_token, and
 // CHEATS_WANTED, the cheats switched on (any: offline). Online: sets BB_ONLINE=1 (the patch build
@@ -35,3 +36,6 @@ void bb_switch_online_start(void);
 // module's thd_link.cpp, with csrng and the sockets up only while each runs. `round_label` names
 // this build in the User-Agent.
 const BbOnlineLink *bb_switch_online_link(const char *round_label);
+
+// The launcher's Updates page's (the online module's bb_update_http.cpp); `replace` is the caller's.
+const BbUpdateLink *bb_switch_update_link(const char *round_label);

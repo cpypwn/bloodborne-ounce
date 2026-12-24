@@ -24,6 +24,7 @@ run() {
 
 pids=()
 run test_thd_filter & pids+=($!)
+run test_update_http "$here/update/bb_update_http.cpp" & pids+=($!)
 run test_thd_rejoin "$m/thd/thd_session.cpp" & pids+=($!)
 run test_thd_session "$m/thd/thd_session.cpp" & pids+=($!)
 run test_thd_signaling_ingress "$m/thd/thd_session.cpp" & pids+=($!)

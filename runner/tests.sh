@@ -22,6 +22,8 @@ run() {
 
 run test_patch_apply boot -O2 -I. -I../runtime/src tests/test_patch_apply.c patch_apply.c
 run test_relocate boot -O2 -I. -I../runtime/src tests/test_relocate.c relocate.c
+run test_update update -O1 -g -Wall -Wextra -fsanitize=address,undefined tests/test_update.c bb_update.c \
+    ../runtime/src/runtime_sha256.c -lz
 run test_posix_stat file -O2 -pthread tests/test_posix_stat.c bb_switch_file.c "$stubs"
 run test_save_repair file -O2 tests/test_save_repair.c
 for t in ajm hle http_epoll http_templates np_content np_offline offline_net playgo system_ui trophy web_contexts; do

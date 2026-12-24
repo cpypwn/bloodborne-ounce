@@ -1251,31 +1251,33 @@ static int text_wrapped_aligned(BbLauncher *m, const Canvas *c, Style st, float 
                                 int leading, float max, int lines, const char *text, Rgb colour, int a,
                                 int align)
 {
-    char line[256];
+    char line[256], rest[256];
     const char *p = text;
     while (*p && lines-- > 0) {
+        const size_t end = strcspn(p, "\n"); // a line of its own ends there
         size_t take = 0, fits = 0;
-        for (;;) {
+        while (take < end) {
             size_t next = take;
             while (p[next] == ' ') ++next;
-            while (p[next] && p[next] != ' ') ++next;
+            while (next < end && p[next] != ' ') ++next;
             if (next == take || next >= sizeof(line)) break;
             memcpy(line, p, next);
             line[next] = 0;
             if (fits && text_width(m, st, line) > max) break;
             fits = take = next;
-            if (!p[next]) break;
         }
-        if (!fits) break;
+        if (!fits && end) break;
         memcpy(line, p, fits);
         line[fits] = 0;
-        if (!lines && p[fits]) {
-            text_fit(m, st, p, max, line, sizeof(line)); // the last one cut
+        if (!lines && fits < end) {
+            snprintf(rest, sizeof(rest), "%.*s", (int)end, p);
+            text_fit(m, st, rest, max, line, sizeof(line)); // the last one cut
         }
         if (c) text_at(m, c, st, x, baseline, align, line, colour, a); // no canvas: measures
         baseline += leading;
         p += fits;
         while (*p == ' ') ++p;
+        if (*p == '\n') ++p;
     }
     return baseline;
 }
@@ -1343,6 +1345,7 @@ static float smooth(float e0, float e1, float v)
 enum {
     TITLE_Y = 266,                 // the title's baseline (37% of the way down)
     MENU_Y = 360, MENU_STEP = 48,  // the title screen's first item, and from one to the next
+    MENU_LAST = 616,               // the lowest its last one goes: closer together when there are many
     HEADING_Y = 118,               // a page's or category's heading
     LIST_TOP = 168, ROW_STEP = 44, // a category's first row's top, and from one to the next
     TALL_STEP = 74, PICTURE = 56,  // a tall row's step, and its picture's size
@@ -1493,11 +1496,12 @@ static void draw_title_menu(BbLauncher *m, const Canvas *c)
     }
     const float s = (float)c->h / 720.0f;
     const int items = m->page_count + 1; // Start and the pages; Quit is the B hint
+    const float step = fminf(MENU_STEP, (float)(MENU_LAST - MENU_Y) / (float)(items > 1 ? items - 1 : 1));
     char name[96];
     for (int i = 0; i < items; ++i) {
         if (i == 0) snprintf(name, sizeof(name), "Start");
         else snprintf(name, sizeof(name), "%s", m->pages[i - 1]);
-        menu_item(m, c, (int)lrintf((float)(MENU_Y + i * MENU_STEP) * s), name, i == m->item, item_off(m, i));
+        menu_item(m, c, (int)lrintf((MENU_Y + (float)i * step) * s), name, i == m->item, item_off(m, i));
     }
     // No warning on quitting: every change is saved as it is made (bb_launcher_switch.c).
 }
@@ -1746,7 +1750,7 @@ static void draw_notice(BbLauncher *m, const Canvas *c)
         y = text_wrapped(m, c, menu_style(s), cx, y, (int)lrintf(36 * s), wide, 4, n->text, BONE, 255) +
             (int)lrintf(6 * s);
     if (n->detail && n->detail[0])
-        text_wrapped(m, c, small_style(s), cx, y, (int)lrintf(25 * s), wide, 6, n->detail, TAN, 255);
+        text_wrapped(m, c, small_style(s), cx, y, (int)lrintf(25 * s), wide, 12, n->detail, TAN, 255);
 }
 
 // The buttons that do something on this screen, centred at the bottom: an icon and a word.

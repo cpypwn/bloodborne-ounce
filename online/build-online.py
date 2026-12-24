@@ -2,11 +2,12 @@
 
 Usage: python3 -I build-online.py [--only SUBSTRING]
 
-Sources: the module's thd/ backend, its glue (BBNET_THD_ONLY: no shadNet), bbhost's NpSignaling,
-shadPS4's sceHttp, sceHttp2 and sceSsl2 (the game's own web traffic, sent to The Hunter's Dream), and compat/ (getifaddrs over
-nifm, the console's root certificates, timegm, accept4). They are linked into one relocatable object
-whose symbols are made local except the module's interface (bbnet_*), so the module's copies of
-shadPS4 code never meet the renderer's. The module is GPL-3.0-or-later (thd/ is adapted from bbhost).
+Sources: the module's thd/ backend, the updater's downloads (update/), its glue (BBNET_THD_ONLY: no
+shadNet), bbhost's NpSignaling, shadPS4's sceHttp, sceHttp2 and sceSsl2 (the game's own web traffic,
+sent to The Hunter's Dream), and compat/ (getifaddrs over nifm, the console's root certificates,
+timegm, accept4). They are linked into one relocatable object whose symbols are made local except
+the module's interface (bbnet_*), so the module's copies of shadPS4 code never meet the renderer's.
+The module is GPL-3.0-or-later (thd/ is adapted from bbhost).
 """
 from pathlib import Path
 import os, subprocess, sys
@@ -23,7 +24,7 @@ only = sys.argv[sys.argv.index('--only') + 1] if '--only' in sys.argv else None
 bin_ = sdk/'devkitA64/bin'
 
 vendor = m/'vendor/shadps4'
-sources = sorted((m/'thd').glob('*.cpp')) + sorted((m/'compat/common').glob('*.cpp')) + [
+sources = sorted((m/'thd').glob('*.cpp')) + sorted((here/'update').glob('*.cpp')) + sorted((m/'compat/common').glob('*.cpp')) + [
     m/'bbnet_glue.cpp',
     m/'vendor/bbhost/np_signaling.cpp',
     vendor/'core/libraries/network/http.cpp',

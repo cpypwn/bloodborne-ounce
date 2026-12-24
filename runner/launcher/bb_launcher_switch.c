@@ -17,8 +17,10 @@
 
 #include "bb_launcher.h"
 #include "bb_launcher_online.h"
+#include "bb_launcher_update.h"
 #include "bb_loading.h"
 #include "bb_screen.h"
+#include "../update/bb_update.h"
 
 #include <stdarg.h>
 #include <stdbool.h>
@@ -43,6 +45,8 @@ void bb_launcher_extend(BbLauncher *menu, int offline) __attribute__((weak));
 // The Online page's network calls (runner/online/bb_switch_online.c; weak: a build without the
 // online module shows the page without linking).
 const BbOnlineLink *bb_switch_online_link(const char *round_label) __attribute__((weak));
+// The Updates page's (the same file; without it there is no such page).
+const BbUpdateLink *bb_switch_update_link(const char *round_label) __attribute__((weak));
 
 // stdout while the console is closed for the menu: a printf on the closed console ends the
 // process, and linking reaches code that prints (the online module's root certificates), so it is
@@ -88,7 +92,8 @@ static int save_changes(BbLauncher *menu, void (*report)(const char *format, ...
 }
 
 // The menu until the game is to start (BB_LAUNCHER_RESULT_GAME), the player chooses Quit
-// (BB_LAUNCHER_RESULT_QUIT) or closes the app from the HOME menu (BB_LAUNCHER_RESULT_NONE).
+// (BB_LAUNCHER_RESULT_QUIT), an update is installed (BB_LAUNCHER_RESULT_RELAUNCH) or the app is
+// closed from the HOME menu (BB_LAUNCHER_RESULT_NONE).
 // A change is saved half a second after the last one (so holding left or right does not
 // write the SD card each step), and before leaving.
 static int run(BbLauncher *menu, Framebuffer *fb, PadState *pad, uint32_t *canvas,
@@ -165,6 +170,10 @@ static int run(BbLauncher *menu, Framebuffer *fb, PadState *pad, uint32_t *canva
             changed_at = 0;
         }
         bb_launcher_online_tick(menu); // the link's progress
+        if (bb_launcher_update_tick(menu)) {
+            save_changes(menu, report);
+            return BB_LAUNCHER_RESULT_RELAUNCH;
+        }
         if (bb_launcher_dirty(menu)) {
             bb_launcher_draw(menu, canvas, WIDTH, HEIGHT, WIDTH);
         }
@@ -254,11 +263,22 @@ static int held_to_open(PadState *pad, char *detail, size_t size)
     return (buttons & HOLD_TO_OPEN) != 0;
 }
 
-int bb_launcher_switch(const char *path, void (*report)(const char *format, ...))
+// An update in place of this NRO. Its RomFS keeps the file open, so it is closed meanwhile.
+static int replace_nro(const char *nro, const char *fresh, const char *backup, char *error, size_t error_size)
+{
+    romfsExit();
+    const int failed = bb_update_replace(nro, fresh, backup, error, error_size);
+    if (failed) romfsInit();
+    return failed;
+}
+
+// A BB_LAUNCHER_RESULT_*: GAME (also when the menu is skipped), RELAUNCH (the RomFS is closed then),
+// or another for no game. `nro`: this app's file.
+int bb_launcher_switch(const char *path, const char *nro, void (*report)(const char *format, ...))
 {
     if (bb_launcher_skip_once && !bb_launcher_force_open) {
         report("Launcher: skipped (the game restarted from its menu)\n");
-        return 1;
+        return BB_LAUNCHER_RESULT_GAME;
     }
     char setting[32] = "on";
     bb_config_get(path, "launcher", setting, sizeof(setting));
@@ -276,7 +296,7 @@ int bb_launcher_switch(const char *path, void (*report)(const char *format, ...)
         if (!held_to_open(&pad, detail, sizeof(detail))) {
             report("Launcher: skipped (config.ini launcher = %s; press L or R during the boot text to open it; %s)\n",
                    setting, detail);
-            return 1;
+            return BB_LAUNCHER_RESULT_GAME;
         }
         report("Launcher: L or R pressed at start (%s)\n", detail);
     }
@@ -288,7 +308,7 @@ int bb_launcher_switch(const char *path, void (*report)(const char *format, ...)
         remove(OPEN_MARK);
         if (!off && !bb_launcher_force_open) {
             report("Launcher: skipped once (the last run ended while it showed); it shows again next time\n");
-            return 1;
+            return BB_LAUNCHER_RESULT_GAME;
         }
     }
     size_t font_size = 0;
@@ -298,12 +318,18 @@ int bb_launcher_switch(const char *path, void (*report)(const char *format, ...)
     if (!canvas) {
         bb_launcher_destroy(menu);
         report("Launcher: skipped (out of memory)\n");
-        return 1;
+        return BB_LAUNCHER_RESULT_GAME;
     }
     // Online, after Settings and before the Cheats and Patches pages.
     bb_launcher_online_add(menu, path, bb_switch_online_link ? bb_switch_online_link(bb_build_label) : NULL, 0,
                            report);
     if (bb_launcher_extend) bb_launcher_extend(menu, 1);
+    BbUpdateLink update;
+    if (bb_switch_update_link) {
+        update = *bb_switch_update_link(bb_build_label);
+        update.replace = replace_nro;
+        bb_launcher_update_add(menu, path, &update, bb_build_label, nro, report);
+    }
 
     // The console leaves the screen to the menu, and takes it back after (the same screen).
     fflush(stdout);
@@ -315,34 +341,38 @@ int bb_launcher_switch(const char *path, void (*report)(const char *format, ...)
         devoptab_list[STDOUT_FILENO] = console_stdout;
         consoleInit(NULL);
         bb_launcher_online_end();
+        bb_launcher_update_end();
         free(canvas);
         bb_launcher_destroy(menu);
         report("Launcher: skipped (no screen)\n");
-        return 1;
+        return BB_LAUNCHER_RESULT_GAME;
     }
     open_mark = fopen(OPEN_MARK, "wb");
     if (open_mark) fclose(open_mark);
     const int result = run(menu, fb, &pad, canvas, report);
     remove(OPEN_MARK);
-    bb_launcher_online_end(); // the link's thread ends before anything else
+    bb_launcher_online_end(); // the pages' threads end before anything else
+    bb_launcher_update_end();
     free(canvas);
     const char *why = off ? "launcher = off, opened by holding L or R" : "launcher = on";
     if (result != BB_LAUNCHER_RESULT_GAME) bb_screen_close(); // the app ends: nothing follows
     if (result != BB_LAUNCHER_RESULT_GAME) {
-        // Quit, or closed from the HOME menu: the game does not start (the changes were saved in
-        // run). The console stays closed; main.c exits (back to the homebrew menu after Quit).
+        // Quit, updated, or closed from the HOME menu: the game does not start (the changes were
+        // saved in run). The console stays closed; main.c exits (back to the homebrew menu after Quit).
         bb_launcher_destroy(menu);
         report("Launcher: shown (%s); %s: no game\n", why,
-               result == BB_LAUNCHER_RESULT_QUIT ? "Quit chosen" : "the app was closed from the HOME menu");
-        return 0;
+               result == BB_LAUNCHER_RESULT_QUIT       ? "Quit chosen"
+               : result == BB_LAUNCHER_RESULT_RELAUNCH ? "updated"
+                                                       : "the app was closed from the HOME menu");
+        return result;
     }
     char summary[1024];
     bb_launcher_save(menu, summary, sizeof(summary));
     report("Launcher: shown (%s); %s\n", why, summary);
     // The loading screen follows on this screen with this menu (its fonts), no blink.
-    if (bb_loading_take(fb, menu)) return 1;
+    if (bb_loading_take(fb, menu)) return BB_LAUNCHER_RESULT_GAME;
     devoptab_list[STDOUT_FILENO] = console_stdout; // the boot text comes back on the same screen
     consoleInit(NULL);
     bb_launcher_destroy(menu);
-    return 1;
+    return BB_LAUNCHER_RESULT_GAME;
 }

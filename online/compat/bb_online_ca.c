@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // bbport (Switch): the root certificates for the online module's HTTPS to The Hunter's Dream
-// (thd_link.cpp, thd_session.cpp), as one PEM bundle. The Switch has no CA file; its SSL service
+// (thd_link.cpp, thd_session.cpp) and to GitHub (bb_update_http.cpp), as one PEM bundle. The Switch has no CA file; its SSL service
 // keeps the roots the system trusts and hands them out in DER form. Only roots it marks trusted
 // are used. Built once, kept for the process.
 //
-// Let's Encrypt's two roots (bb_online_roots.h) always go first, so the bundle is never empty.
+// The port's own roots (bb_online_roots.h) always go first, so the bundle is never empty.
 // Then only the console's roots that mbedTLS can read (httplib drops the whole bundle when any
 // certificate in it fails to parse). Log lines go to stderr: stdout is closed while the launcher
 // shows.
@@ -104,34 +104,34 @@ static char *console_roots(size_t *size) {
 }
 
 static void build(void) {
-    const size_t own = sizeof(bb_online_isrg_roots) - 1;
+    const size_t own = sizeof(bb_online_own_roots) - 1;
     size_t console_size = 0;
     char *console = console_roots(&console_size);
     char *text = malloc(own + console_size + 1);
-    if (!text) { // Let's Encrypt's alone
+    if (!text) { // the port's own alone
         free(console);
-        bundle = bb_online_isrg_roots;
+        bundle = bb_online_own_roots;
         bundle_size = own;
         return;
     }
-    memcpy(text, bb_online_isrg_roots, own);
+    memcpy(text, bb_online_own_roots, own);
     if (console) memcpy(text + own, console, console_size);
     text[own + console_size] = 0;
     free(console);
     // Read as httplib will (create_ca_store: one parse, NUL included); anything but a clean read
-    // would make it drop the whole bundle, so Let's Encrypt's alone then.
+    // would make it drop the whole bundle, so the port's own alone then.
     mbedtls_x509_crt check;
     mbedtls_x509_crt_init(&check);
     const int parsed = mbedtls_x509_crt_parse(&check, (const unsigned char *)text, own + console_size + 1);
     mbedtls_x509_crt_free(&check);
     if (parsed) {
-        fprintf(stderr, "Online: the root bundle does not read cleanly (%d): Let's Encrypt's roots alone\n", parsed);
+        fprintf(stderr, "Online: the root bundle does not read cleanly (%d): the port's own alone\n", parsed);
         free(text);
-        bundle = bb_online_isrg_roots;
+        bundle = bb_online_own_roots;
         bundle_size = own;
         return;
     }
-    fprintf(stderr, "Online: root bundle ready (Let's Encrypt's 2%s)\n", console_size ? " + the console's" : " only");
+    fprintf(stderr, "Online: root bundle ready (the port's own%s)\n", console_size ? " and the console's" : " only");
     bundle = text;
     bundle_size = own + console_size;
 }

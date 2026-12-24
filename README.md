@@ -69,7 +69,8 @@ what it does, step by step:
    menu icon made from your `sce_sys/icon0.png`.
 
 at the end it says whether the app's code matches the tested build byte for byte. with devkitA64's
-GCC 15.2.0 it does; with another GCC it won't, and the app should still work.
+GCC 15.2.0 it does; with another GCC it won't, and the app should still work, but it can't
+[update itself](#updating).
 
 the builder keeps its work in `work/`: running it again is quicker. `work/` holds code made from
 your game, so keep it to yourself, and delete it when you're done.
@@ -97,6 +98,19 @@ bytes in them (saves especially).
 
 start the app from the homebrew menu. the first start shows the launcher; **start** runs the game.
 the first visit to each area builds its shaders while you play (see [performance](#performance)).
+
+## updating
+from 0.2.0 on, the launcher looks for a new version on GitHub when it opens. when there is one,
+**updates** on its first screen becomes **update available**; open it to install the new version. it
+downloads a patch of a few MB, makes the new app from the one you have, checks it and restarts. your
+saves, settings, mods, saved shaders and icon stay as they are.
+
+a patch holds only the port's own code, so some versions still need the new builder, and the launcher
+says so:
+- when the new version changes how the game's code itself is made.
+- when your app's code doesn't match the tested build (the builder tells you at the end).
+
+then build it as above and replace `bloodborne-ounce.nro` on the SD card.
 
 ## controls
 - the game's controls are the PS4's, on the Switch 2's buttons. − is the touchpad.
@@ -157,6 +171,7 @@ start unless the in-game menu says otherwise. − on a setting puts it back to i
 | setting | what it is | default |
 |---|---|---|
 | launcher at start | shows the launcher before the game starts. | on |
+| check at start | looks for a new version on GitHub when the launcher opens (`update_check` in `config.ini`). | on |
 | use cheats | uses the cheats switched on in the launcher (files in `user/cheats`). | on |
 | use patches | starts the game with the patches switched on in the launcher (files in `user/patches`). | on |
 | use mods | uses the mods switched on in the launcher's mods page (folders in `mods`). | on |
@@ -250,6 +265,9 @@ Switch 2 has an ARM CPU and an NVIDIA GPU, so every part is replaced:
   through mbedTLS.
 - **the launcher** and in-game menu are the port's own, drawn on the CPU (fonts: Cinzel and IM FELL
   English).
+- **updates:** the app holds code made from your game, so it can't be downloaded whole. a release has
+  patches instead: the port's new code, and how far the addresses in the rest moved. your app is
+  checked against the patch by its SHA-256 first, and the new one before it replaces the old.
 
 ## building from source
 for developers. players only need the builder.
@@ -286,7 +304,18 @@ every script reads `DEVKITPRO` (devkitPro's installer sets it) and writes only u
    it writes `build/release/bloodborne-ounce-builder-<version>.tar.gz`. it strips debug info from
    the prebuilt parts, refuses any part that holds recompiled game code, links once itself to
    record the expected code hash, and records the hashes of the generated C and objects.
-4. this source tree:
+
+   it also writes `build/release/bloodborne-ounce-base-<version>/`, which later versions' patches are
+   made from. it holds game code: keep it, and keep it to yourself.
+4. the files the launcher updates from, with a patch from each earlier version whose base folder you
+   name:
+   ```
+   python3 -I builder/make-update.py --notes notes.txt build/release/bloodborne-ounce-base-<earlier version>
+   ```
+   it writes `build/release/update.txt`, which every release needs, and the patches it lists. upload
+   them with the builder. it stops if a patch would hold game code, and checks that each one gives
+   the new version byte for byte.
+5. this source tree:
    ```
    python3 -I builder/make-source.py
    ```
@@ -294,7 +323,8 @@ every script reads `DEVKITPRO` (devkitPro's installer sets it) and writes only u
    game-derived or private.
 
 ### tests
-- `bash runner/tests.sh`: the runner's host tests (loader, files, HLE, memory, sync, threads).
+- `bash runner/tests.sh`: the runner's host tests (loader, files, HLE, memory, sync, threads, updates).
+- `bash online/tests.sh`: the online module's host tests, against servers on the same computer.
 - `bash recomp/tests/fuzz.sh`: runs the recompiler's C for every distinct instruction encoding in
   the game against the interpreter. it needs step 1 first.
 - `recomp/tests/vector-difftest.py`: checks the vector rewrite pass bit for bit on C straight from
@@ -314,10 +344,10 @@ the game ran in testing), with `hot-stores.txt` and `hot-loads.txt` for two of t
 | `runner/runtime/` | the built-in patch file and the loader's image preparation |
 | `runner/release/` | licences, trophy icons, the port's cheat and patch files |
 | `renderer/` | the renderer: shadPS4's video core and shader recompiler (`shadps4/`), the port's GPU layer (`shim/`, `layer/`, `cp/`, `games/`) and Switch 2 glue (`bridge/`, `compat/`) |
-| `online/` | the online module (The Hunter's Dream), `bbnet20/` adapted from bbhost |
+| `online/` | the online module (The Hunter's Dream), `bbnet20/` adapted from bbhost, and the updater's downloads (`update/`) |
 | `recomp/` | the C rewrite passes, the function lists and `build-library.sh` |
 | `recomp/bloodborne-recomp/` | bbrecomp, the static recompiler, and the game's function names (`annotations/`) |
-| `builder/` | `make-kit.py`, `make-source.py` and the player's `build-nro.sh` (`kit/`) |
+| `builder/` | `make-kit.py`, `make-update.py`, `make-source.py` and the player's `build-nro.sh` (`kit/`) |
 | `third_party/` | the libraries the build compiles or reads, each with its licence |
 | `docs/` | screenshots |
 

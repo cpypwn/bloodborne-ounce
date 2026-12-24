@@ -55,5 +55,3 @@ int bb_content_write(const BbContentProfile *profile, const char *path);
  * what patches may write to (runtime_patches.c). 0 on success. */
 int bb_eboot_segments(const char *game_dir, uint64_t (*segments)[2], size_t max, size_t *count,
                       char *error, size_t error_size);
-/* The SHA-256 of `size` bytes as 64 hexadecimal digits. */
-void bb_sha256_hex(const void *data, size_t size, char out[65]);

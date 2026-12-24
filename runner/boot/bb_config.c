@@ -182,6 +182,13 @@ static int mentions(const char *path, const char *key) {
     "#   off  the game starts at once. Hold L or R while it starts to open the menu anyway.\n" \
     "launcher = on\n"
 
+#define UPDATE_SETTING \
+    "\n" \
+    "# Updates: look for a new version on GitHub when the launcher opens.\n" \
+    "#   on   (default)\n" \
+    "#   off  only when asked, on the launcher's Updates page.\n" \
+    "update_check = on\n"
+
 #define PATCHES_CHEATS_SETTINGS \
     "\n" \
     "# Use your patch files (user/patches) and cheat files (user/cheats): the launcher's\n" \
@@ -285,6 +292,7 @@ static const char DEFAULT_CONFIG[] =
     SHADER_OVERLAY_SETTING
     MODS_SETTING
     LAUNCHER_SETTING
+    UPDATE_SETTING
     PATCHES_CHEATS_SETTINGS
     DLC_SETTING
     TROPHY_SETTINGS
@@ -371,6 +379,11 @@ int bb_config_ensure(const char *path, void (*report)(const char *format, ...)) 
             fwrite(LAUNCHER_SETTING, 1, sizeof(LAUNCHER_SETTING) - 1, f);
             fclose(f);
             report("Settings: added the launcher setting (on) to %s\n", path);
+        }
+        if (!mentions(path, "update_check") && (f = fopen(path, "ab"))) {
+            fwrite(UPDATE_SETTING, 1, sizeof(UPDATE_SETTING) - 1, f);
+            fclose(f);
+            report("Settings: added the update_check setting (on) to %s\n", path);
         }
         if (!mentions(path, "cheats") && (f = fopen(path, "ab"))) {
             fwrite(PATCHES_CHEATS_SETTINGS, 1, sizeof(PATCHES_CHEATS_SETTINGS) - 1, f);

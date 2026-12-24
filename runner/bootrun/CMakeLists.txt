@@ -44,6 +44,8 @@ add_executable(bloodborne-ounce
     ../launcher/bb_screen_switch.c
     ../launcher/bb_launcher_mods.c
     ../launcher/bb_launcher_online.c
+    ../launcher/bb_launcher_update.c
+    ../update/bb_update.c
     ../boot/bb_user_mods.c
     "${CMAKE_CURRENT_BINARY_DIR}/bb_build_label.c"
     ../boot/relocate.c
@@ -68,6 +70,7 @@ add_executable(bloodborne-ounce
     ../memory/heap_guest.c
     ../memory/guest_memory.c
     "${BB_RUNTIME}/src/runtime_prepare.c"
+    "${BB_RUNTIME}/src/runtime_sha256.c"
     "${BB_RUNTIME}/src/runtime_patches.c"
     "${BB_RENDERER}/bridge/bb_switch_bbgpu.c"
     "${BB_RENDERER}/bridge/bb_switch_memtrack.c"

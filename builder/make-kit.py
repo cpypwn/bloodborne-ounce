@@ -3,7 +3,10 @@
 build.sh). Writes build/release/bloodborne-ounce-builder-LABEL/ and its .tar.gz.
 
 The kit holds no game files: players run its build-nro.sh on their own copy of the game, which makes
-the game library and the icon on their machine and links them with the prebuilt parts here."""
+the game library and the icon on their machine and links them with the prebuilt parts here.
+
+It also writes build/release/bloodborne-ounce-base-LABEL/, the app that make-update.py makes later
+versions' patches from. Keep it, and to yourself: it has recompiled game code in it."""
 import hashlib
 import os
 import re
@@ -66,6 +69,21 @@ def ar_members(path):
     return out
 
 
+def game_parts(map_text, lib):
+    """Where the game library's sections are in the linked image: "OFFSET SIZE SECTION OBJECT" lines."""
+    parts, name = [], None
+    for line in map_text.splitlines():
+        if re.fullmatch(r' \.\S+', line):  # a long name has its address on the next line
+            name = line.strip()
+            continue
+        m = re.fullmatch(r' (\.\S+)? +0x([0-9a-f]+) +0x([0-9a-f]+) (.+)', line)
+        section, name = m and (m[1] or name), None
+        if m and section and m[4].startswith(f'{lib}(') and not section.startswith(('.bss', '.comment')):
+            if int(m[3], 16):
+                parts.append(f'{int(m[2], 16)} {int(m[3], 16)} {section} {m[4][len(str(lib)) + 1:-1]}\n')
+    return parts
+
+
 def nacp_version(path):
     return Path(path).read_bytes()[0x3060:0x3070].split(b'\0')[0].decode()
 
@@ -76,8 +94,10 @@ def main():
         sys.exit(f'build/runner has version {label!r}: build with BB_LABEL=X.Y.Z first')
     name = f'bloodborne-ounce-builder-{label}'
     out = ROOT / 'build/release' / name
-    if out.exists():
-        sys.exit(f'{out} exists: remove it first')
+    base = ROOT / 'build/release' / f'bloodborne-ounce-base-{label}'
+    for folder in (out, base):
+        if folder.exists():
+            sys.exit(f'{folder} exists: remove it first')
     kit_src = ROOT / 'builder/kit'
 
     args = shlex.split(LINK_TXT.read_text())
@@ -218,7 +238,7 @@ def main():
     sub = {'@KIT@': str(out), '@RECOMP@': str(lib), '@OUT@': 'bloodborne-ounce.elf'}
     cmd = [str(BIN / 'aarch64-none-elf-g++')] + [re.sub('@[A-Z]+@', lambda m: sub[m.group()], a) for a in link]
     env = {k: v for k, v in os.environ.items() if k != 'DEVKITPRO'}
-    subprocess.run(cmd, cwd=check, env=env, check=True)
+    subprocess.run(cmd + ['-Wl,-Map=map.txt'], cwd=check, env=env, check=True)
     bare = {}
     for key, elf in (('build', BUILD / 'bloodborne-ounce.elf'), ('kit', check / 'bloodborne-ounce.elf')):
         nro = check / f'{key}.nro'
@@ -237,6 +257,12 @@ def main():
         f'eboot_elf {sha256(r["eboot"])}\n'
         f'gcc {gcc}\n'
         f'code {sha256(bare["kit"])}\n')
+    base.mkdir()
+    subprocess.run([str(SDK / 'tools/bin/elf2nro'), str(check / 'bloodborne-ounce.elf'), str(base / 'app.nro'),
+                    f'--nacp={out}/nro/bloodborne.nacp', f'--romfsdir={out}/nro/romfs'], check=True,
+                   stdout=subprocess.DEVNULL)
+    (base / 'game.txt').write_text(''.join(game_parts((check / 'map.txt').read_text(), lib)))
+    shutil.copyfile(data / 'obj.sha256', base / 'obj.sha256')
     shutil.rmtree(check)
 
     lic = out / 'licenses'

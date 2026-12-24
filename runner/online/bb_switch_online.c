@@ -17,6 +17,7 @@
 // success even when it could not, so without it every key would come from whatever the buffer held.
 #include "bb_switch_online.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,6 +26,7 @@
 
 // The module's interface, from the desktop tree it shares (raster/src/gpu/bbnet/bbnet.h).
 #include "../../online/bbnet/bbnet.h"
+#include "../../online/update/bb_update_http.h"
 #include "bb_switch_thread.h"
 
 void bbnet_image_mapped(uint8_t *image, uint64_t size);
@@ -165,10 +167,14 @@ void bb_switch_online_start(void) {
     if (online) bbnet_start();
 }
 
-// ---- Linking an account from the launcher's Online page ----
+// ---- The launcher's Online and Updates pages ----
 
-// The network for one link or sign-out, on the page's thread: csrng first (TLS), then the sockets.
-static int link_open(char *error, size_t size) {
+// The network for one job on a page's thread: csrng first (TLS), then the sockets. The two pages
+// may have one at once.
+static pthread_mutex_t network_lock = PTHREAD_MUTEX_INITIALIZER;
+static int network_users;
+
+static int start_network(char *error, size_t size) {
     const Result random = csrngInitialize();
     if (R_FAILED(random)) {
         snprintf(error, size, "no secure random numbers (csrng %#x)", (unsigned)random);
@@ -183,9 +189,21 @@ static int link_open(char *error, size_t size) {
     return 0;
 }
 
-static void link_close(void) {
-    socketExit();
-    csrngExit();
+static int network_open(char *error, size_t size) {
+    pthread_mutex_lock(&network_lock);
+    const int failed = !network_users && start_network(error, size);
+    if (!failed) ++network_users;
+    pthread_mutex_unlock(&network_lock);
+    return failed ? -1 : 0;
+}
+
+static void network_close(void) {
+    pthread_mutex_lock(&network_lock);
+    if (!--network_users) {
+        socketExit();
+        csrngExit();
+    }
+    pthread_mutex_unlock(&network_lock);
 }
 
 const BbOnlineLink *bb_switch_online_link(const char *round_label) {
@@ -194,12 +212,50 @@ const BbOnlineLink *bb_switch_online_link(const char *round_label) {
     snprintf(client, sizeof(client), "bloodborne-ounce/%s", round_label && round_label[0] ? round_label : "dev");
     static BbOnlineLink link;
     link = (BbOnlineLink){
-        .open = link_open,
-        .close = link_close,
+        .open = network_open,
+        .close = network_close,
         .start = bbnet_link_start,
         .poll = bbnet_link_poll,
         .logout = bbnet_link_logout,
         .client = client,
+    };
+    return &link;
+}
+
+// Not without a connection: looking GitHub up would then hold the launcher for seconds.
+static int update_open(char *error, size_t size) {
+    NifmInternetConnectionStatus status = 0;
+    Result rc = nifmInitialize(NifmServiceType_User);
+    if (R_SUCCEEDED(rc)) {
+        rc = nifmGetInternetConnectionStatus(NULL, NULL, &status);
+        nifmExit();
+    }
+    if (R_FAILED(rc) || status != NifmInternetConnectionStatus_Connected) {
+        snprintf(error, size, "no internet connection");
+        return -1;
+    }
+    return network_open(error, size);
+}
+
+const BbUpdateLink *bb_switch_update_link(const char *round_label) {
+    static char client[64];
+    static char base[256];
+    snprintf(client, sizeof(client), "bloodborne-ounce/%s", round_label && round_label[0] ? round_label : "dev");
+    snprintf(base, sizeof(base), "https://github.com/cpypwn/bloodborne-ounce/releases/latest/download/");
+    // For tests: another place to update from.
+    FILE *other = fopen("sdmc:/switch/bloodborne-ounce/dev/update-url", "rb");
+    if (other) {
+        if (fgets(base, sizeof(base), other)) base[strcspn(base, "\r\n")] = 0;
+        fclose(other);
+    }
+    static BbUpdateLink link;
+    link = (BbUpdateLink){
+        .client = client,
+        .base = base,
+        .open = update_open,
+        .close = network_close,
+        .get = bbnet_update_get,
+        .stop = bbnet_update_stop,
     };
     return &link;
 }

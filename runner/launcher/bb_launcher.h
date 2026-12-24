@@ -43,6 +43,7 @@ enum {
     // In game: restart the game now (the restart offered on resuming after a change that
     // waits for the next start): the game closes and starts again without the launcher.
     BB_LAUNCHER_RESULT_RESTART,
+    BB_LAUNCHER_RESULT_RELAUNCH, // an update was installed: the port starts again, launcher first
 };
 
 enum { BB_LAUNCHER_MAX_VALUES = 10 };

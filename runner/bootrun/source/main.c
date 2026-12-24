@@ -22,6 +22,7 @@
 #include "bb_switch_sync.h"
 #include "crash_report.h"
 #include "../../online/bb_switch_online.h"
+#include "../../update/bb_update.h"
 extern const char bb_build_label[];
 #include "bb_switch_gpu_memory.h"
 #include "bb_guest_copy.h"
@@ -483,9 +484,8 @@ int bb_config_ensure(const char *path, void (*report)(const char *format, ...));
 unsigned bb_config_overlay(const char *path, int *on);
 void bb_config_overlay_text(unsigned items, char *out, size_t size);
 int bb_config_get(const char *path, const char *key, char *value, size_t size);
-// launcher/bb_launcher_switch.c: the settings launcher at start. 0 when the player closed the app
-// from the HOME menu while it showed, or chose Quit.
-int bb_launcher_switch(const char *path, void (*report)(const char *format, ...));
+// launcher/bb_launcher_switch.c: the settings launcher at start. A BB_LAUNCHER_RESULT_*.
+int bb_launcher_switch(const char *path, const char *nro, void (*report)(const char *format, ...));
 // launcher/bb_ingame_switch.c: the in-game menu (+ and - tapped).
 void bb_ingame_menu_start(const char *path, void (*report)(const char *format, ...));
 void bb_ingame_menu_stop(void);
@@ -1415,8 +1415,33 @@ static void keep_run_logs(void)
     }
 }
 
+// This app again, every thread ended: with the launcher open, or into the game.
+static __attribute__((noreturn)) void relaunch(int into_game)
+{
+    char args[sizeof(self_path) + 32];
+    snprintf(args, sizeof(args), "\"%s\" %s", self_path, into_game ? "game" : "launcher");
+    const Result rc = envSetNextLoad(self_path, args);
+    report("Leave: relaunching %s %s%s\n", self_path,
+           into_game ? "to start the game again" : "with the launcher open",
+           R_SUCCEEDED(rc) ? "" : " (refused by the loader: back to it instead)");
+    if (log_file) {
+        log_sync();
+        fclose(log_file);
+        log_file = NULL;
+        log_fd = -1;
+    }
+    _exit(0);
+}
+
+static void stop_own_threads(void)
+{
+    bb_crash_stop_threads();
+    atomic_store(&clock_watch_stop, 1);
+    for (int i = 0; i < 300 && atomic_load(&clock_watch_running); ++i) svcSleepThread(10000000ull);
+}
+
 // Every game thread ended (leave_game): sound, rumble, the renderer and the port's own
-// threads stop, then the port relaunches itself with the launcher open ("launcher" argument).
+// threads stop, then the port relaunches itself.
 static __attribute__((noreturn)) void return_to_launcher(int stragglers)
 {
     if (stragglers) {
@@ -1434,9 +1459,7 @@ static __attribute__((noreturn)) void return_to_launcher(int stragglers)
     log_sync();
     bb_switch_bbgpu_shutdown(report);
     report("Leave: the port's own threads\n");
-    bb_crash_stop_threads();
-    atomic_store(&clock_watch_stop, 1);
-    for (int i = 0; i < 300 && atomic_load(&clock_watch_running); ++i) svcSleepThread(10000000ull);
+    stop_own_threads();
     atomic_store(&leave_finished, 1);
     for (int i = 0; i < 300 && atomic_load(&leave_watch_running); ++i) svcSleepThread(10000000ull);
     log_thread_stop();
@@ -1445,21 +1468,8 @@ static __attribute__((noreturn)) void return_to_launcher(int stragglers)
     const int live = bb_switch_live_threads(names, sizeof(names));
     report("Leave: stopped in %u ms; %d thread(s) still running%s%s\n", ms_since(start), live,
            live ? " (the relaunch may fail): " : "", names);
-    const char *self = self_path[0] ? self_path : BB_DIR "/bloodborne-ounce.nro";
-    char args[sizeof(self_path) + 32];
-    // "game" after the in-game menu's Restart: the game starts again without the launcher.
-    snprintf(args, sizeof(args), "\"%s\" %s", self, bb_ingame_restart_game ? "game" : "launcher");
-    const Result rc = envSetNextLoad(self, args);
-    report("Leave: relaunching %s %s%s\n", self,
-           bb_ingame_restart_game ? "to start the game again" : "with the launcher open",
-           R_SUCCEEDED(rc) ? "" : " (refused by the loader: back to it instead)");
-    if (log_file) {
-        log_sync();
-        fclose(log_file);
-        log_file = NULL;
-        log_fd = -1;
-    }
-    _exit(0);
+    // After the in-game menu's Restart, the game starts again without the launcher.
+    relaunch(bb_ingame_restart_game);
 }
 
 int main(int argc, char **argv)
@@ -1468,6 +1478,8 @@ int main(int argc, char **argv)
     // (+ and - held), so the launcher shows even with launcher = off.
     if (argc > 0 && argv && argv[0] && strlen(argv[0]) < sizeof(self_path))
         snprintf(self_path, sizeof(self_path), "%s", argv[0]);
+    else
+        snprintf(self_path, sizeof(self_path), "%s", BB_DIR "/bloodborne-ounce.nro");
     for (int i = 1; i < argc; ++i)
         if (argv[i] && !strcmp(argv[i], "launcher")) bb_launcher_force_open = 1;
         else if (argv[i] && !strcmp(argv[i], "game")) bb_launcher_skip_once = 1; // Restart
@@ -1521,6 +1533,7 @@ int main(int argc, char **argv)
     BbSwitchPad pad = {0};
     BbSwitchSync sync = {0};
     BbSwitchKernelSync kernel_sync = {0};
+    if (bb_update_clean(self_path, bb_build_label)) report("Update: the version before this one removed\n");
     // config.ini with every setting at its default when the player has none yet.
     bb_config_ensure(SETTINGS_PATH, report);
     // The settings launcher, before any setting is read (launcher = off skips it unless L or R is
@@ -1528,7 +1541,14 @@ int main(int argc, char **argv)
     // stays off the screen meanwhile. Closed from the HOME menu while it showed, or Quit chosen in
     // it: no game, and the console stays closed.
     console_thread = false;
-    if (!bb_launcher_switch(SETTINGS_PATH, report)) {
+    const int chosen = bb_launcher_switch(SETTINGS_PATH, self_path, report);
+    if (chosen == BB_LAUNCHER_RESULT_RELAUNCH) {
+        stop_own_threads();
+        log_thread_stop();
+        svcSleepThread(20000000ull); // the detached threads' reapers join them
+        relaunch(0);
+    }
+    if (chosen != BB_LAUNCHER_RESULT_GAME) {
         romfsExit();
         if (log_file) fclose(log_file);
         return 0;
