@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // bbport (Switch): see bb_switch_posix.h.
+#define BB_SWITCH_POSIX_IMPL
 #include "bb_switch_posix.h"
 
 #include <fcntl.h>
@@ -42,4 +43,21 @@ int accept4(int fd, struct sockaddr* addr, socklen_t* len, int flags) {
     (void)flags;
 #endif
     return s;
+}
+
+int bb_online_poll(struct pollfd* fds, nfds_t count, int timeout) {
+    enum { SLICE_MS = 100 };
+    struct timespec start, now;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    for (;;) {
+        long long left = SLICE_MS;
+        if (timeout >= 0) {
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            const long long spent =
+                (now.tv_sec - start.tv_sec) * 1000LL + (now.tv_nsec - start.tv_nsec) / 1000000;
+            left = timeout > spent ? timeout - spent : 0;
+        }
+        const int n = poll(fds, count, left < SLICE_MS ? (int)left : SLICE_MS);
+        if (n || left <= 0) return n;
+    }
 }

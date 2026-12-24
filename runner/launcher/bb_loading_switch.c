@@ -2,7 +2,7 @@
 // The loading screen's console side (bb_loading.h). The picture is the launcher's
 // (bb_launcher_draw_loading); this file keeps the steps, draws the first half on the shared screen
 // (bb_screen.h) from a thread of its own, and hands each picture of the second half to the
-// renderer. The screen closes only for the renderer.
+// renderer. The screen closes for the renderer, or after a start-up failure (bb_loading_close).
 #include <switch.h>
 
 #include "bb_launcher.h"
@@ -131,15 +131,13 @@ static int start_framebuffer_half(void)
     return 0;
 }
 
-// `for_renderer`: the screen closes (the renderer takes the layer); otherwise the boot text
-// comes back on it.
-static void stop_framebuffer_half(bool for_renderer)
+static void stop_framebuffer_half(void)
 {
     if (half != HALF_FRAMEBUFFER) return;
     thread_stop = true;
     threadWaitForExit(&thread);
     threadClose(&thread);
-    if (for_renderer) bb_screen_close();
+    bb_screen_close();
     fb = NULL;
     free(canvas);
     canvas = NULL;
@@ -197,7 +195,7 @@ void bb_loading_step(const char *text)
 void bb_loading_hand_to_renderer(void)
 {
     if (half != HALF_FRAMEBUFFER) return;
-    stop_framebuffer_half(true); // the thread takes the lock: stopped outside it
+    stop_framebuffer_half(); // the thread takes the lock: stopped outside it
     mutexLock(&lock);
     half = HALF_RENDERER;
     ++serial; // the renderer's first picture is drawn whatever changed
@@ -207,15 +205,6 @@ void bb_loading_hand_to_renderer(void)
 int bb_loading_failed(const char *error)
 {
     if (half == HALF_RENDERER && !renderer_asked) return -1; // nothing would show it
-    if (half == HALF_FRAMEBUFFER) {
-        stop_framebuffer_half(false);
-        mutexLock(&lock);
-        bb_launcher_destroy(menu);
-        menu = NULL;
-        mutexUnlock(&lock);
-        consoleInit(NULL);
-        return 1;
-    }
     mutexLock(&lock);
     if (menu) {
         set_step("Could not start the game");
@@ -227,6 +216,16 @@ int bb_loading_failed(const char *error)
     }
     mutexUnlock(&lock);
     return 0;
+}
+
+void bb_loading_close(void)
+{
+    if (half != HALF_FRAMEBUFFER) return;
+    stop_framebuffer_half();
+    mutexLock(&lock);
+    bb_launcher_destroy(menu);
+    menu = NULL;
+    mutexUnlock(&lock);
 }
 
 int bb_loading_showing(void)

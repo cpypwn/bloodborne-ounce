@@ -1534,8 +1534,7 @@ int main(int argc, char **argv)
         return 0;
     }
     // The loading screen, in place of the boot text, until the game's first frame (taken
-    // over from the launcher's screen, or put up now when the launcher was skipped). The boot
-    // text comes back only for a failure before the renderer starts (bb_loading_failed).
+    // over from the launcher's screen, or put up now when the launcher was skipped).
     if (bb_loading_begin(SETTINGS_PATH) == 0) {
         // The console is closed while the loading screen shows: stdout goes to the log now, as it
         // does from the renderer's start on (a printf to the closed console ends the process).
@@ -1545,6 +1544,16 @@ int main(int argc, char **argv)
     } else {
         console_thread = true;
         report("Loading screen: could not be shown; the boot text stays\n");
+    }
+    // The program the homebrew menu was opened from decides how much memory there is.
+    if (bb_guest_heap_info()->status == BB_GUEST_HEAP_TOO_SMALL) {
+        u64 host = 0;
+        svcGetInfo(&host, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0);
+        report("Memory: %zu MiB from program %016llx, too little for the game\n",
+               bb_guest_heap_info()->override_bytes >> 20, (unsigned long long)host);
+        snprintf(error, sizeof(error),
+                 "Not enough memory. Open the homebrew menu from a Switch 2 game and try again.");
+        goto done;
     }
     {
         // shader_precache = off skips building the saved pipelines at start (the renderer's
@@ -1959,17 +1968,16 @@ int main(int argc, char **argv)
     success = 1;
 
 done:
-    // A failure while the loading screen shows. Before the renderer, the boot text comes
-    // back to show it (below); after, the loading screen shows it until + is pressed.
-    bool wait_on_loading_screen = false;
-    if (!success && !entering_guest && bb_loading_showing()) {
-        const int shown = bb_loading_failed(error[0] ? error : "unknown boot failure");
-        if (shown == 1) console_thread = true; // the boot text is back: FAIL shows there
-        wait_on_loading_screen = shown == 0;
-    }
+    // A failure while the loading screen shows: it shows the reason until + is pressed.
+    const bool on_loading_screen = !success && !entering_guest && bb_loading_showing();
+    const bool wait_on_loading_screen =
+        on_loading_screen && bb_loading_failed(error[0] ? error : "unknown boot failure") == 0;
     if (!success) report("FAIL %s\n", error[0] ? error : "unknown boot failure");
     else report("STOP guest execution returned or finalized\n");
-    if (wait_on_loading_screen) wait_for_plus();
+    if (wait_on_loading_screen) {
+        wait_for_plus();
+        bb_loading_close();
+    }
     // Module initializers can already have spawned guest threads. Terminate
     // with the providers and their stack contexts alive on a startup failure.
     if (entering_guest) exit(success ? 0 : 1);
@@ -1980,10 +1988,12 @@ done:
     bb_switch_audio_shutdown();
     bb_switch_boot_free(&stage);
     romfsExit();
-    // After the console was handed over (renderer or guest), there is no console to show or exit.
-    if (!console_released) pause_for_exit();
+    // After the console was handed over (loading screen, renderer or guest), there is no console to
+    // show or exit.
+    const bool console_open = !console_released && !on_loading_screen;
+    if (console_open) pause_for_exit();
     if (log_file) fclose(log_file);
-    if (!console_released) {
+    if (console_open) {
         consoleExit(NULL);
         bb_screen_close();
     }

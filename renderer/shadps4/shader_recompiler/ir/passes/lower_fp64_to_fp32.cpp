@@ -8,43 +8,46 @@
 
 namespace Shader::Optimization {
 
-constexpr s32 F64ToF32Exp = +1023 - 127;
-constexpr s32 F32ToF64Exp = +127 - 1023;
+// bbport: exponents converted the right way round, with what does not fit an f32 made zero or
+// infinity (after satperm's fix, Wooloomooloo2/bloodborne_mac_port pull request 170).
+constexpr u32 ExpBiasDifference = 1023 - 127;
 
 static IR::F32 PackedF64ToF32(IR::IREmitter& ir, const IR::Value& packed) {
     const IR::U32 lo{ir.CompositeExtract(packed, 0)};
     const IR::U32 hi{ir.CompositeExtract(packed, 1)};
-    const IR::U32 sign{ir.BitFieldExtract(hi, ir.Imm32(31), ir.Imm32(1))};
+    const IR::U32 sign{ir.BitwiseAnd(hi, ir.Imm32(0x80000000u))};
     const IR::U32 exp{ir.BitFieldExtract(hi, ir.Imm32(20), ir.Imm32(11))};
     const IR::U32 mantissa_hi{ir.BitFieldExtract(hi, ir.Imm32(0), ir.Imm32(20))};
     const IR::U32 mantissa_lo{ir.BitFieldExtract(lo, ir.Imm32(29), ir.Imm32(3))};
     const IR::U32 mantissa{
         ir.BitwiseOr(ir.ShiftLeftLogical(mantissa_hi, ir.Imm32(3)), mantissa_lo)};
-    const IR::U32 exp_if_subnorm{
-        ir.Select(ir.IEqual(exp, ir.Imm32(0)), ir.Imm32(0), ir.IAdd(exp, ir.Imm32(F64ToF32Exp)))};
-    const IR::U32 exp_if_infnan{
-        ir.Select(ir.IEqual(exp, ir.Imm32(0x7ff)), ir.Imm32(0xff), exp_if_subnorm)};
-    const IR::U32 result{
-        ir.BitwiseOr(ir.ShiftLeftLogical(sign, ir.Imm32(31)),
-                     ir.BitwiseOr(ir.ShiftLeftLogical(exp_if_infnan, ir.Imm32(23)), mantissa))};
-    return ir.BitCast<IR::F32>(result);
+    const IR::U32 exp32{ir.ISub(exp, ir.Imm32(ExpBiasDifference))};
+    const IR::U32 inf{ir.Imm32(0x7f800000u)};
+    const IR::U32 finite{ir.BitwiseOr(ir.ShiftLeftLogical(exp32, ir.Imm32(23)), mantissa)};
+    const IR::U32 not_small{
+        ir.Select(ir.ILessThanEqual(exp32, ir.Imm32(0), true), ir.Imm32(0), finite)};
+    const IR::U32 in_range{
+        ir.Select(ir.IGreaterThanEqual(exp32, ir.Imm32(0xff), true), inf, not_small)};
+    const IR::U1 is_inf{ir.IEqual(ir.BitwiseOr(mantissa_hi, lo), ir.Imm32(0))};
+    const IR::U32 infnan{ir.Select(is_inf, inf, ir.Imm32(0x7fc00000u))};
+    const IR::U32 magnitude{ir.Select(ir.IEqual(exp, ir.Imm32(0x7ff)), infnan, in_range)};
+    return ir.BitCast<IR::F32>(IR::U32{ir.BitwiseOr(sign, magnitude)});
 }
 
 IR::Value F32ToPackedF64(IR::IREmitter& ir, const IR::Value& raw) {
     const IR::U32 value{ir.BitCast<IR::U32>(IR::F32(raw))};
-    const IR::U32 sign{ir.BitFieldExtract(value, ir.Imm32(31), ir.Imm32(1))};
+    const IR::U32 sign{ir.BitwiseAnd(value, ir.Imm32(0x80000000u))};
     const IR::U32 exp{ir.BitFieldExtract(value, ir.Imm32(23), ir.Imm32(8))};
-    const IR::U32 mantissa{ir.BitFieldExtract(value, ir.Imm32(0), ir.Imm32(23))};
-    const IR::U32 mantissa_hi{ir.BitFieldExtract(mantissa, ir.Imm32(3), ir.Imm32(20))};
-    const IR::U32 mantissa_lo{ir.BitFieldExtract(mantissa, ir.Imm32(0), ir.Imm32(3))};
-    const IR::U32 exp_if_subnorm{
-        ir.Select(ir.IEqual(exp, ir.Imm32(0)), ir.Imm32(0), ir.IAdd(exp, ir.Imm32(F32ToF64Exp)))};
-    const IR::U32 exp_if_infnan{
-        ir.Select(ir.IEqual(exp, ir.Imm32(0xff)), ir.Imm32(0x7ff), exp_if_subnorm)};
-    const IR::U32 lo{ir.ShiftLeftLogical(mantissa_lo, ir.Imm32(29))};
-    const IR::U32 hi{
-        ir.BitwiseOr(ir.ShiftLeftLogical(sign, ir.Imm32(31)),
-                     ir.BitwiseOr(ir.ShiftLeftLogical(exp_if_infnan, ir.Imm32(20)), mantissa_hi))};
+    const IR::U32 mantissa_hi{ir.BitFieldExtract(value, ir.Imm32(3), ir.Imm32(20))};
+    const IR::U32 mantissa_lo{ir.BitFieldExtract(value, ir.Imm32(0), ir.Imm32(3))};
+    const IR::U32 exp64{ir.Select(ir.IEqual(exp, ir.Imm32(0xff)), ir.Imm32(0x7ff),
+                                  ir.IAdd(exp, ir.Imm32(ExpBiasDifference)))};
+    const IR::U32 magnitude{ir.BitwiseOr(ir.ShiftLeftLogical(exp64, ir.Imm32(20)), mantissa_hi)};
+    // Zeros and subnormals are zero, as the f32 operations flush them.
+    const IR::U1 zero{ir.IEqual(exp, ir.Imm32(0))};
+    const IR::U32 lo{
+        ir.Select(zero, ir.Imm32(0), ir.ShiftLeftLogical(mantissa_lo, ir.Imm32(29)))};
+    const IR::U32 hi{ir.BitwiseOr(sign, IR::U32{ir.Select(zero, ir.Imm32(0), magnitude)})};
     return ir.CompositeConstruct(lo, hi);
 }
 

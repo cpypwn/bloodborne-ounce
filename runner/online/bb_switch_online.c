@@ -82,6 +82,15 @@ void bb_switch_online_decide(const char *settings_path, size_t cheats_wanted,
     report("Online: wanted (the title asks PLAY ONLINE or PLAY OFFLINE)\n");
 }
 
+// A blocking socket call holds a BSD session: the P2P reader and the event poll always hold one
+// each, so the default three leave one for all the game's traffic.
+static Result open_sockets(void) {
+    SocketInitConfig config = *socketGetDefaultInitConfig();
+    config.num_bsd_sessions = 8;
+    const Result rc = socketInitialize(&config);
+    return R_SUCCEEDED(rc) ? rc : socketInitializeDefault();
+}
+
 void bb_switch_online_configure(const char *game_dir, const char *round_label,
                                 void (*report)(const char *format, ...)) {
     log_line = report;
@@ -100,7 +109,7 @@ void bb_switch_online_configure(const char *game_dir, const char *round_label,
         clear_account();
         return;
     }
-    const Result sockets = socketInitializeDefault();
+    const Result sockets = open_sockets();
     if (R_FAILED(sockets)) {
         report("Online: the network sockets did not start (%#x): offline play\n", (unsigned)sockets);
         csrngExit();

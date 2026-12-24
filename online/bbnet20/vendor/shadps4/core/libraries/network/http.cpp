@@ -390,6 +390,8 @@ static const HostOverrideState& GetHostOverrideState() {
 // bbport: The Hunter's Dream backend (gpu/bbnet/thd).
 extern "C" bool bbthd_enabled();
 extern "C" void bbthd_add_game_headers(std::vector<std::pair<std::string, std::string>>* headers);
+extern "C" bool bbthd_game_token(const std::string* host, bool verified_https, std::string* token);
+extern "C" bool bbthd_community_host(const std::string* host);
 
 bool ApplyHostOverride(std::string& scheme, std::string& host, u16& port, bool& is_secure) {
     const auto& state = GetHostOverrideState();
@@ -921,13 +923,17 @@ static s32 RunRealHttpRequest(const SendRequestPlan& plan_in, HttpResponse& out_
             }
         }
 
+        bool verified_https = false; // bbport: the account token goes only where this holds
 #ifdef CPPHTTPLIB_OPENSSL_SUPPORT
         if (plan.scheme == "https") {
             const bool config_disabled_verify = EmulatorSettings.IsForcedHttpsDisabled();
             const bool game_disabled_verify =
                 (plan.settings.ssl_flags & ORBIS_HTTPS_FLAG_SERVER_VERIFY) == 0;
             bool verify_server = !config_disabled_verify && !game_disabled_verify;
-            if (verify_server && plan.ctx_has_loaded_certs) {
+            // bbport: the community server's certificate is checked whatever the game asked.
+            const bool community = bbthd_enabled() && bbthd_community_host(&plan.host);
+            if (community && !config_disabled_verify) verify_server = true;
+            if (verify_server && plan.ctx_has_loaded_certs && !community) {
                 verify_server = false;
                 LOG_INFO(Lib_Http,
                          "{}://{}: ctx loaded custom CAs (libSceSsl integration absent) -> "
@@ -935,10 +941,11 @@ static s32 RunRealHttpRequest(const SendRequestPlan& plan_in, HttpResponse& out_
                          plan.scheme, plan.host);
             }
             cli.enable_server_certificate_verification(verify_server);
+            verified_https = verify_server;
             if (config_disabled_verify) {
                 LOG_INFO(Lib_Http, "{}://{}: server cert verification disabled by configuration",
                          plan.scheme, plan.host);
-            } else if (game_disabled_verify) {
+            } else if (game_disabled_verify && !community) {
                 LOG_INFO(Lib_Http, "{}://{}: server cert verification disabled (ssl_flags={:#x})",
                          plan.scheme, plan.host, plan.settings.ssl_flags);
             }
@@ -948,6 +955,7 @@ static s32 RunRealHttpRequest(const SendRequestPlan& plan_in, HttpResponse& out_
             // bbport (Switch, r138): mbedTLS, always checked against the console's roots and Let's
             // Encrypt's (the only host allowed is The Hunter's Dream's).
             cli.enable_server_certificate_verification(true);
+            verified_https = true;
             std::size_t size = 0;
             if (const char* pem = bb_online_ca_pem(&size)) cli.load_ca_cert_store(pem, size);
         }
@@ -959,6 +967,10 @@ static s32 RunRealHttpRequest(const SendRequestPlan& plan_in, HttpResponse& out_
         }
         if (plan.settings.accept_encoding_gzip && !game_set_accept_encoding) {
             headers.emplace("Accept-Encoding", "gzip");
+        }
+        // bbport: the account token for this hop's host, after the overrides and any redirect.
+        if (std::string token; bbthd_enabled() && bbthd_game_token(&plan.host, verified_https, &token)) {
+            headers.emplace("X-BB-Token", token);
         }
 
         const char* body_ptr =

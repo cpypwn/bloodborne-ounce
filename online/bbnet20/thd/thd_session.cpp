@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <cstdarg>
@@ -19,6 +20,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <thread>
 
 #ifdef _WIN32
@@ -61,6 +63,14 @@ std::string HostOf(std::string base) {
     if (const auto colon = base.find(':'); colon != std::string::npos) base = base.substr(0, colon);
     return base;
 }
+bool SameHost(const std::string& a, const std::string& b) {
+    return !a.empty() && a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+               return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
+           });
+}
+bool LoopbackHost(const std::string& host) {
+    return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]";
+}
 } // namespace
 
 bool Trace() {
@@ -89,6 +99,11 @@ const Config& Cfg() {
         c.p2p_port = port.empty() ? 3658 : std::atoi(port.c_str());
         if (c.p2p_port <= 0 || c.p2p_port > 65535) c.p2p_port = 3658;
         c.verify_tls = Env("BB_THD_VERIFY_TLS") != "0";
+        if (!c.verify_tls) {
+            // A test switch only: anyone on the network path can then read the account token.
+            Log("WARNING: BB_THD_VERIFY_TLS=0: the server certificate of %s is NOT checked; the "
+                "account token can be intercepted. Never play like this.", c.np_base.c_str());
+        }
         return c;
     }();
     return c;
@@ -192,57 +207,89 @@ struct HttpResult {
     std::string error;
 };
 
-// One keep-alive connection per thread and server: the poller asks four times a second.
+// The poller's connection, for PollerStop to cut a held poll short (bbport: long polling).
+std::atomic<bool> g_pollrun{false};
+std::mutex g_poll_client_mu;
+httplib::Client* g_poll_client = nullptr;
+thread_local bool t_is_poller = false;
+
+// Cache clients per thread and server, but keep connections alive only on the poller, which
+// uses them continuously. Player actions can be minutes apart: a fresh connection avoids an
+// idle socket closed by the server without risking a duplicate POST through transport retries.
+// The connect/TLS timeout is bounded; the read timeout lets the server hold a long poll.
 HttpResult Perform(const std::string& base, const std::string& path, const std::string* post,
                    int timeout_ms) {
     thread_local std::map<std::string, std::unique_ptr<httplib::Client>> clients;
     auto& cli = clients[base];
     const auto timeout = std::chrono::milliseconds(timeout_ms);
+    const auto connect_timeout = std::chrono::milliseconds(std::min(timeout_ms, 5000));
     auto open = [&] {
-        cli = std::make_unique<httplib::Client>(base);
-        cli->set_keep_alive(true);
-        cli->set_follow_location(false);
+        auto next = std::make_unique<httplib::Client>(base);
+        next->set_keep_alive(t_is_poller);
+        next->set_follow_location(false);
 #ifdef CPPHTTPLIB_OPENSSL_SUPPORT
-        cli->enable_server_certificate_verification(Cfg().verify_tls);
+        next->enable_server_certificate_verification(Cfg().verify_tls);
 #elif defined(__SWITCH__)
         // bbport (Switch): mbedTLS, checked against the console's trusted roots.
-        cli->enable_server_certificate_verification(Cfg().verify_tls);
+        next->enable_server_certificate_verification(Cfg().verify_tls);
         if (Cfg().verify_tls) {
             std::size_t size = 0;
-            if (const char* pem = bb_online_ca_pem(&size)) cli->load_ca_cert_store(pem, size);
+            if (const char* pem = bb_online_ca_pem(&size)) next->load_ca_cert_store(pem, size);
         }
 #endif
+        if (t_is_poller) {
+            // Replacing a client must not invalidate the pointer PollerStop is using.
+            std::lock_guard lk(g_poll_client_mu);
+            cli = std::move(next);
+            g_poll_client = cli.get();
+        } else {
+            cli = std::move(next);
+        }
     };
     const bool reused = cli != nullptr;
     if (!cli) open();
     httplib::Headers headers{{"Accept", "application/json"},
                              {"User-Agent", Cfg().client},
                              {"X-BBHost-Ruleset", Cfg().ruleset}};
-    if (const std::string token = AccountToken(); !token.empty()) {
-        headers.emplace("X-BB-Token", token);
+    // The token only over HTTPS (or to a local server): never in clear on the network.
+    if (base.rfind("https://", 0) == 0 || LoopbackHost(HostOf(base))) {
+        if (const std::string token = AccountToken(); !token.empty()) headers.emplace("X-BB-Token", token);
     }
     auto send = [&] {
-        cli->set_connection_timeout(timeout);
+        cli->set_connection_timeout(connect_timeout);
         cli->set_read_timeout(timeout);
-        cli->set_write_timeout(timeout);
+        cli->set_write_timeout(connect_timeout);
         return post ? cli->Post(path, headers, *post, "application/json") : cli->Get(path, headers);
     };
     HttpResult r;
+    if (t_is_poller && !g_pollrun.load()) {
+        r.error = "polling stopped";
+        return r;
+    }
     httplib::Result res = send();
-    // A kept-alive connection the server closed meanwhile fails on its first read or write
-    // ("Failed to read connection"): once more on a new one, as bbhost's fresh request would.
-    if (!res && reused && (res.error() == httplib::Error::Read || res.error() == httplib::Error::Write)) {
+    // Retry safe reads on a stale keep-alive connection. A lost POST response may already
+    // have created/joined a room: replaying it can apply the action twice.
+    if (!res && !post && reused &&
+        (res.error() == httplib::Error::Read || res.error() == httplib::Error::Write)) {
         open();
         res = send();
     }
     if (!res) {
         r.error = httplib::to_string(res.error());
+#ifdef CPPHTTPLIB_MBEDTLS_SUPPORT
         if (res.ssl_backend_error()) { // mbedTLS's own code, as thd_link.cpp
             char code[32];
             std::snprintf(code, sizeof(code), " (mbedTLS 0x%llx)", (unsigned long long)res.ssl_backend_error());
             r.error += code;
         }
-        cli.reset(); // a fresh connection next time
+#endif
+        if (t_is_poller) {
+            std::lock_guard lk(g_poll_client_mu);
+            g_poll_client = nullptr;
+            cli.reset();
+        } else {
+            cli.reset();
+        } // a fresh connection next time
         return r;
     }
     r.status = res->status;
@@ -287,11 +334,8 @@ bool NpGet(const std::string& path, Json& out, std::string& error, int timeout_m
 }
 
 void AddGameHeaders(std::vector<std::pair<std::string, std::string>>& headers) {
-    // The game's own traffic carries the token too, so the server's game sessions map to the
-    // account, and the ruleset, so its messages and bloodstains stay among the same rules.
-    if (const std::string token = AccountToken(); !token.empty()) {
-        headers.emplace_back("X-BB-Token", token);
-    }
+    // The ruleset, so the server's messages and bloodstains stay among the same rules. The token
+    // is added per connection (GameToken): the game's requests go to other hosts too.
     headers.emplace_back("X-BBHost-Ruleset", Cfg().ruleset);
     for (auto& [name, value] : headers) {
         if (name.size() == 10 && std::equal(name.begin(), name.end(), "user-agent", [](char a, char b) {
@@ -301,6 +345,17 @@ void AddGameHeaders(std::vector<std::pair<std::string, std::string>>& headers) {
             break;
         }
     }
+}
+
+bool CommunityHost(const std::string& host) {
+    return SameHost(host, HostOf(Cfg().auth_base)) || SameHost(host, HostOf(Cfg().np_base));
+}
+
+std::string GameToken(const std::string& host, bool verified_https) {
+    // The game's own traffic carries the token, so the server's game sessions map to the account;
+    // only the community server gets it, and only where nobody on the way can read it.
+    if (!CommunityHost(host) || !(verified_https || LoopbackHost(host))) return "";
+    return AccountToken();
 }
 
 // ---- the dispatcher -------------------------------------------------------------------------------
@@ -385,6 +440,23 @@ void DispatchAfter(int delay_ms, Prio prio, std::function<void()> fn) {
     g_dcv.notify_all();
 }
 
+namespace {
+std::atomic<int> g_signaling_queued{0};
+} // namespace
+
+bool SignalingQueueTry() {
+    const int prev = g_signaling_queued.fetch_add(1, std::memory_order_acq_rel);
+    if (prev >= Signal::kMaxQueued) {
+        g_signaling_queued.fetch_sub(1, std::memory_order_acq_rel);
+        return false;
+    }
+    return true;
+}
+
+void SignalingQueueDone() { g_signaling_queued.fetch_sub(1, std::memory_order_acq_rel); }
+
+int SignalingQueueDepth() { return g_signaling_queued.load(std::memory_order_acquire); }
+
 std::int64_t NowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch())
         .count();
@@ -428,6 +500,17 @@ std::uint32_t AddrOf(const std::string& text) {
     return a.s_addr;
 }
 
+// When the last probes toward an address started (PeersPunchAgain).
+std::map<std::uint64_t, std::int64_t> g_punched;
+
+void Punch(const Peer& p) {
+    {
+        std::lock_guard lk(g_pmu);
+        g_punched[(static_cast<std::uint64_t>(p.addr) << 16) | p.port] = NowMs();
+    }
+    P2pPunch(p.online_id.c_str(), p.addr, p.port, p.local_addr, p.local_port);
+}
+
 // A peer with a new address: probes toward it so our NAT lets its datagrams in.
 void PunchIfNew(const Peer& before, const Peer& after) {
     if (after.online_id == OnlineId() || !after.addr || !after.port) return;
@@ -435,13 +518,27 @@ void PunchIfNew(const Peer& before, const Peer& after) {
         before.local_addr == after.local_addr && before.local_port == after.local_port) {
         return;
     }
-    P2pPunch(after.online_id.c_str(), after.addr, after.port, after.local_addr, after.local_port);
+    Punch(after);
 }
 } // namespace
 
 void PeersClear() {
     std::lock_guard lk(g_pmu);
     g_peers.clear();
+    g_punched.clear();
+}
+void PeersPunchAgain(std::uint16_t member_id, int min_age_ms) {
+    Peer p;
+    {
+        std::lock_guard lk(g_pmu);
+        const auto it = g_peers.find(member_id);
+        if (it == g_peers.end()) return;
+        p = it->second;
+        const auto last = g_punched.find((static_cast<std::uint64_t>(p.addr) << 16) | p.port);
+        if (last != g_punched.end() && NowMs() - last->second < min_age_ms) return;
+    }
+    if (p.online_id == OnlineId() || !p.addr || !p.port) return;
+    Punch(p);
 }
 void PeersUpsert(const Peer& p) {
     Peer before;
@@ -496,7 +593,7 @@ int PeersFromMembers(const Json& members) {
     int n = 0;
     for (const Json& m : members) {
         Peer p;
-        p.member_id = static_cast<std::uint16_t>(IntOf(m, "MemberId", 0));
+        p.member_id = MemberSlot(IntOf(m, "MemberId", 0), 0);
         if (!p.member_id) continue;
         p.online_id = StrOf(m, "OnlineId");
         p.addr = AddrOf(StrOf(m, "Addr"));
@@ -732,19 +829,61 @@ void RoomClear() {
 namespace {
 std::mutex g_pollmu;
 std::condition_variable g_pollcv;
-std::atomic<bool> g_pollrun{false};
+// Start/stop serialize without holding the matching state or worker mutexes while joining.
+std::mutex g_poll_lifecycle_mu;
+std::thread g_poll_thread, g_keep_thread;
+bool g_poll_finished = true;
 std::function<void(const Json&)> g_handler;
+// Account/configuration are fixed for this process. Keep its observed event cursor across
+// context restarts; only the poll worker uses it, and Stop joins that worker before Start.
 long long g_cursor = 0;
+
+// Long polling, as The Hunter's Dream asks of clients (2026-10-18): every poll carries WaitMs
+// and the server holds it until an event arrives or the wait ends, answering with WaitMaxMs;
+// the next poll goes out at once after every answer (the server does the waiting). A server
+// that answers without WaitMaxMs has no long polling: back to a 250 ms pace, or it would be a
+// tight loop. One poll in flight per player; errors back off 1 s to 30 s with jitter; a refused
+// sign-in (401) polls once a minute. The read timeout stays above the wait.
+constexpr int kPollWaitMs = 25000;
+
+int Jitter(int ms) {
+    static thread_local std::mt19937 rng{std::random_device{}()};
+    std::uniform_int_distribution<int> spread(-ms / 5, ms / 5);
+    return ms + spread(rng);
+}
 
 void PollerMain() {
     const std::string me = OnlineId();
-    int interval_ms = 250;
+    t_is_poller = true;
+    int wait_ms = kPollWaitMs; // long-poll from the first poll
+    int backoff_ms = 0;
+    int interval_ms = 0;
+    bool long_polling_logged = false;
     while (g_pollrun.load()) {
         Json body = {{"OnlineId", me}, {"Cursor", g_cursor}, {"Categories", Json::array({"matching2"})}};
+        if (wait_ms > 0) body["WaitMs"] = wait_ms;
         Json reply;
         std::string err;
-        if (NpPost("/np/events/poll", body, reply, err, 4000)) {
-            interval_ms = 250;
+        const int timeout_ms = wait_ms > 0 ? wait_ms + 5000 : 4000;
+        const auto poll_started = Clock::now();
+        const bool answered = NpPost("/np/events/poll", body, reply, err, timeout_ms);
+        // Remember even an event suppressed by Stop, or one whose handler finishes during
+        // Stop before its ack. Restarting from zero would deliver it into the new context.
+        if (answered) g_cursor = std::max(g_cursor, IntOf(reply, "NextCursor", g_cursor));
+        if (!g_pollrun.load()) break; // a stopped context must not deliver or ack an old event
+        if (answered) {
+            backoff_ms = 0;
+            // Clamp in the wire integer's width before narrowing to avoid overflow.
+            const int max_wait = static_cast<int>(std::clamp<long long>(IntOf(reply, "WaitMaxMs", 0), 0, kPollWaitMs));
+            wait_ms = max_wait;
+            if (wait_ms > 0 && !long_polling_logged) {
+                Log("np: the server holds polls (WaitMaxMs %d): long polling with WaitMs %d", max_wait, wait_ms);
+                long_polling_logged = true;
+            }
+            // A server can advertise long polling yet return an empty answer immediately.
+            // Bound empty polls to the legacy pace instead of spinning on that response.
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - poll_started).count();
+            interval_ms = wait_ms > 0 ? static_cast<int>(std::max<long long>(0, 250 - elapsed)) : 250;
             const long long next = IntOf(reply, "NextCursor", g_cursor);
             if (IntOf(reply, "HasEvent", 0) != 0) {
                 std::function<void(const Json&)> handler;
@@ -760,21 +899,31 @@ void PollerMain() {
                         Log("np: event handler: %s", e.what());
                     }
                 }
+                if (!g_pollrun.load()) break;
                 Json ack = {{"OnlineId", me}, {"Cursor", next}};
                 Json ack_reply;
                 std::string ack_err;
                 NpPost("/np/events/ack", ack, ack_reply, ack_err, 4000);
-                g_cursor = next;
                 continue; // drain without waiting while there are events
             }
-            g_cursor = std::max(g_cursor, next);
+            if (interval_ms == 0) continue; // the server waited: poll again now
         } else if (Refused()) {
             interval_ms = 60000; // nothing arrives until this PC signs in again
         } else {
-            interval_ms = interval_ms < 4000 ? interval_ms * 2 : 4000; // the server is away
+            backoff_ms = backoff_ms ? std::min(backoff_ms * 2, 30000) : 1000; // the server is away
+            interval_ms = Jitter(backoff_ms);
         }
         std::unique_lock lk(g_pollmu);
         g_pollcv.wait_for(lk, std::chrono::milliseconds(interval_ms), [] { return !g_pollrun.load(); });
+    }
+    {
+        std::lock_guard lk(g_poll_client_mu);
+        g_poll_client = nullptr;
+    }
+    {
+        std::lock_guard lk(g_pollmu);
+        g_poll_finished = true;
+        g_pollcv.notify_all();
     }
 }
 
@@ -831,23 +980,51 @@ void KeepaliveMain() {
 } // namespace
 
 void PollerStart(std::function<void(const Json&)> handler) {
+    std::lock_guard lifecycle(g_poll_lifecycle_mu);
+    // Register after configuration initialization, so workers stop before its exit cleanup.
+    // Normal exit waits on the lifecycle mutex if another thread is already stopping workers;
+    // this deliberately shares Stop's join semantics rather than abandoning live workers.
+    (void)Cfg();
+    static const bool cleanup = [] { std::atexit(PollerStop); return true; }();
+    (void)cleanup;
     std::lock_guard lk(g_pollmu);
     g_handler = std::move(handler);
     if (g_pollrun.exchange(true)) return;
-    g_cursor = 0;
-    std::thread(PollerMain).detach();
-    if (!g_keeprun.exchange(true)) std::thread(KeepaliveMain).detach();
+    g_poll_finished = false;
+    g_poll_thread = std::thread(PollerMain);
+    if (!g_keeprun.exchange(true)) g_keep_thread = std::thread(KeepaliveMain);
 }
 
 void PollerStop() {
+    std::lock_guard lifecycle(g_poll_lifecycle_mu);
     {
         std::lock_guard lk(g_keepmu);
         g_keeprun.store(false);
         g_keepcv.notify_all();
     }
-    std::lock_guard lk(g_pollmu);
-    g_pollrun.store(false);
-    g_pollcv.notify_all();
+    {
+        std::lock_guard lk(g_pollmu);
+        g_pollrun.store(false);
+        g_pollcv.notify_all();
+    }
+    // Stop the held request and wait for both workers before a new context can start.
+    // A flag shared by detached workers let an immediate restart revive the old poller.
+    {
+        std::unique_lock lk(g_pollmu);
+        while (!g_poll_finished) {
+            lk.unlock();
+            {
+                std::lock_guard client_lk(g_poll_client_mu);
+                if (g_poll_client) g_poll_client->stop();
+            }
+            lk.lock();
+            // stop() cancels an in-flight socket, not a request which has yet to start.
+            // Repeat until the worker exits to cover a stop racing connection setup.
+            g_pollcv.wait_for(lk, std::chrono::milliseconds(20), [] { return g_poll_finished; });
+        }
+    }
+    if (g_poll_thread.joinable()) g_poll_thread.join();
+    if (g_keep_thread.joinable()) g_keep_thread.join();
 }
 
 // ---- game memory: 1.09's addresses (Binary Ninja, image base 0x400000) -------------------------------
@@ -939,6 +1116,14 @@ extern "C" bool bbthd_enabled() {
 }
 extern "C" void bbthd_add_game_headers(std::vector<std::pair<std::string, std::string>>* headers) {
     if (headers) BbThd::AddGameHeaders(*headers);
+}
+extern "C" bool bbthd_community_host(const std::string* host) {
+    return host && BbThd::CommunityHost(*host);
+}
+extern "C" bool bbthd_game_token(const std::string* host, bool verified_https, std::string* token) {
+    if (!host || !token) return false;
+    *token = BbThd::GameToken(*host, verified_https);
+    return !token->empty();
 }
 #ifdef __SWITCH__
 // bbport (Switch): The Hunter's Dream's address (its account service's scheme://host) for the

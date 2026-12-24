@@ -20,8 +20,7 @@ typedef struct BbLauncher BbLauncher;
 
 // bb_launcher_switch.c, as the game starts: the launcher's screen (the shared one,
 // bb_screen_open) and menu (its fonts), handed over so the loading screen follows without a
-// blink. 1 when taken (the menu is then the loading screen's to free; the screen closes only
-// for the renderer), 0 when not.
+// blink. 1 when taken (the menu is then the loading screen's to free), 0 when not.
 int bb_loading_take(void *framebuffer, BbLauncher *menu);
 // main.c, after the launcher: shows the loading screen (taking the screen from the boot text when
 // the launcher was not shown). `config_path`: config.ini (the menu reads it). 0, or -1 when it
@@ -33,10 +32,11 @@ void bb_loading_step(const char *step);
 // Before the renderer takes the screen: the framebuffer closed (its thread stopped). The picture
 // carries on in the renderer (bb_switch_loading_frame).
 void bb_loading_hand_to_renderer(void);
-// A start-up failure: before the renderer, the framebuffer closed and the boot console back (1:
-// the caller prints the failure there); after it, the loading screen shows `error` (0: the
-// caller waits for +), or -1 when the renderer never presented it (nothing to wait on).
+// A start-up failure: the loading screen shows `error` (0: the caller waits for +), or -1 when the
+// renderer has the screen and never presented it (nothing to wait on).
 int bb_loading_failed(const char *error);
+// After that wait: the framebuffer closed, when the renderer has not taken the screen.
+void bb_loading_close(void);
 // 1 while the loading screen shows (either half).
 int bb_loading_showing(void);
 

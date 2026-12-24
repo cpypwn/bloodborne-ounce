@@ -2,8 +2,8 @@
 
 Usage: python3 -I build-online.py [--only SUBSTRING]
 
-Sources: the module's thd/ backend, its glue (BBNET_THD_ONLY: no shadNet), shadPS4's sceHttp, sceHttp2
-and sceSsl2 (the game's own web traffic, sent to The Hunter's Dream), and compat/ (getifaddrs over
+Sources: the module's thd/ backend, its glue (BBNET_THD_ONLY: no shadNet), bbhost's NpSignaling,
+shadPS4's sceHttp, sceHttp2 and sceSsl2 (the game's own web traffic, sent to The Hunter's Dream), and compat/ (getifaddrs over
 nifm, the console's root certificates, timegm, accept4). They are linked into one relocatable object
 whose symbols are made local except the module's interface (bbnet_*), so the module's copies of
 shadPS4 code never meet the renderer's. The module is GPL-3.0-or-later (thd/ is adapted from bbhost).
@@ -25,6 +25,7 @@ bin_ = sdk/'devkitA64/bin'
 vendor = m/'vendor/shadps4'
 sources = sorted((m/'thd').glob('*.cpp')) + sorted((m/'compat/common').glob('*.cpp')) + [
     m/'bbnet_glue.cpp',
+    m/'vendor/bbhost/np_signaling.cpp',
     vendor/'core/libraries/network/http.cpp',
     vendor/'core/libraries/network/http2.cpp',
     vendor/'core/libraries/network/ssl2.cpp',
@@ -33,7 +34,7 @@ sources = sorted((m/'thd').glob('*.cpp')) + sorted((m/'compat/common').glob('*.c
     here/'compat/bb_switch_posix.c',
 ]
 
-include_dirs = [here/'compat', m/'include', m/'compat', m, vendor,
+include_dirs = [here/'compat', m/'include', m/'compat', m, m/'vendor/bbhost_shim', vendor,
                 rgpu, rgpu/'shim', rgpu/'shadps4', here,
                 third/'httplib', third/'nlohmann-json/include',
                 sdk/'portlibs/switch/include', sdk/'libounce/include',

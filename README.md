@@ -222,6 +222,8 @@ without it, trophies still unlock and show their icon.
 ## when something goes wrong
 - the app doesn't start: check that your game folder holds the 1.09 game (its `eboot.bin` and
   `sce_sys/`), next to `bloodborne-ounce.nro`.
+- "not enough memory", or in 0.1.0 a black screen after "applying patches": open the homebrew menu
+  from a Switch 2 game. opened from some other games, it gets less memory than Bloodborne needs.
 - the app closes right at start: go back to the HOME menu, open the homebrew menu again and
   start it again.
 - low frame rate: check the console is charging, and try a lower render resolution.
@@ -328,6 +330,10 @@ the game ran in testing), with `hot-stores.txt` and `hot-loads.txt` for two of t
   account linking flow.
 - [bbhost](https://github.com/droogie/bbhost) and [The Hunter's Dream](https://thehuntersdream.com):
   online play.
+- the [macOS port](https://github.com/Wooloomooloo2/bloodborne_mac_port): the online session filter
+  and hardening, and the co-op handshake by noelmiller
+  ([PR 153](https://github.com/Wooloomooloo2/bloodborne_mac_port/pull/153)) and byebyevlad
+  ([PR 165](https://github.com/Wooloomooloo2/bloodborne_mac_port/pull/165)).
 - [Zydis](https://github.com/zyantific/zydis), [LibAtrac9](https://github.com/Thealexbarney/LibAtrac9),
   [SDL](https://github.com/libsdl-org/SDL), the [ounce devkit](https://github.com/ouncebrew/ounce-devkit)
   (libounce, OunceVK, libkaihen), [Mesa](https://mesa3d.org) (OunceVK),

@@ -2,13 +2,17 @@ Online play (The Hunter's Dream), r125 and later
 
 bloodborne-ounce's online module (built by online/build-online.py, linked into the app) is
 GPL-3.0-or-later, so the app built with it is too. The licence text is in
-raster/src/gpu/bbnet20/LICENSE.GPL-3.0.
+online/bbnet20/LICENSE.GPL-3.0.
 
 Parts it is made from:
-- The Hunter's Dream backend (raster/src/gpu/bbnet20/thd): adapted from droogie/bbhost
+- The Hunter's Dream backend (online/bbnet20/thd): adapted from droogie/bbhost
   (https://github.com/droogie/bbhost, GPL-3.0), which works with The Hunter's Dream server
   (https://thehuntersdream.com). Each file names the bbhost files it comes from.
-- Account linking (r130, raster/src/gpu/bbnet20/thd/thd_link.cpp; the launcher's Online page):
+- The co-op handshake (online/bbnet20/vendor/bbhost): bbhost's NpSignaling, unchanged. Its use here
+  follows noelmiller's and byebyevlad's pull requests to the macOS port
+  (https://github.com/Wooloomooloo2/bloodborne_mac_port/pull/153 and /pull/165, GPL-3.0), and the
+  session filter and network hardening are that port's.
+- Account linking (r130, online/bbnet20/thd/thd_link.cpp; the launcher's Online page):
   The Hunter's Dream device-code sign-in (/auth/device/start, /auth/device/poll, /auth/logout),
   adapted from droogie/bbhost's account.cpp and options.cpp (GPL-3.0) and from
   deadinside28/bloodborne_pc's scripts/online.py (https://github.com/deadinside28/bloodborne_pc,
